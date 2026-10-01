@@ -101,7 +101,7 @@ _sls_recent_claude_dirs() {
   unset _sls_seen_dirs
 }
 
-# _sls_resume_from_history: numbered, paged (10 at a time) list of every
+# _sls_resume_from_history: numbered, paged (25 at a time) list of every
 # Claude Code project directory on record, oldest reachable via 'm' for
 # more; picking one starts a fresh screen session there running
 # `claude --continue`. Deliberately not written to manifest.jsonl -- this
@@ -120,7 +120,7 @@ _sls_resume_from_history() {
     return
   fi
 
-  local page_size=10
+  local page_size=25
   local offset=0
   local choice
   while :; do
@@ -128,11 +128,12 @@ _sls_resume_from_history() {
     [ "$end" -gt "$total" ] && end="$total"
 
     echo ""
+    printf '%-5s %-34s %-17s %s\n' "" "Name" "Last Update" "Path"
     local j="$offset" ts
     while [ "$j" -lt "$end" ]; do
       ts="${times[$j]%.*}"
-      printf '[%d] %s (%s, %s ago)\n' "$j" "${dirs[$j]}" \
-        "$(date -d "@$ts" '+%Y-%m-%d %H:%M' 2>/dev/null)" "$(_relative_time "$ts")"
+      printf '[%2d] %-34s %-17s %s\n' "$j" "$(basename "${dirs[$j]}")" \
+        "$(date -d "@$ts" '+%Y-%m-%d %H:%M' 2>/dev/null)" "${dirs[$j]}"
       j=$((j + 1))
     done
     echo ""
@@ -266,16 +267,17 @@ sls() {
   done < <(printf '%s\n' "${ids[@]}" | backend_cwd_bulk)
 
   echo ""
+  printf '%-5s %-34s %-10s %s\n' "" "Name" "Status" "State"
   local j=0
   while [ "$j" -lt "$i" ]; do
     local label="Detached"
     [ "${attacheds[$j]}" = "1" ] && label="Attached"
     local state
     state=$(_sls_session_state "${_sls_cwd_of[${ids[$j]}]:-}")
-    printf '[%d] %s (%s, %s)\n' "$j" "${names[$j]}" "$label" "$state"
+    printf '[%2d] %-34s %-10s %s\n' "$j" "${names[$j]}" "$label" "$state"
     j=$((j + 1))
   done
-  printf '[%d] Claude Code session history...\n' "$i"
+  printf '[%2d] Claude Code session history...\n' "$i"
   echo ""
 
   local choice
