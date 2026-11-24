@@ -234,28 +234,34 @@ _sls_session_state() {
   fi
 }
 
-# sls: lists live screen sessions straight from `screen -ls` (no
-# manifest involved), most recently listed first, and attaches on pick
-# -- using `-d -r` instead of plain `-r` when the row is already
-# Attached elsewhere, so taking it over never just errors out. An extra
-# trailing entry always drops into the Claude Code session-history
-# fallback (see _sls_resume_from_history), and that fallback runs
-# automatically when there's nothing live to list.
+# sls [all]: lists live screen sessions straight from `screen -ls` (no
+# manifest involved) and attaches on pick -- using `-d -r` instead of
+# plain `-r` when the row is already Attached elsewhere, so taking it over
+# never just errors out. By default only captains ("[Captain]_*") are
+# shown, with a trailing "list all" entry; `sls all` (or that entry) shows
+# every session. If no captains are live it shows everything. A last entry
+# always drops into the Claude Code session-history fallback (see
+# _sls_resume_from_history), which also runs when nothing is live at all.
 sls() {
-  local -a ids=() names=() attacheds=()
-  local i=0
+  local show_all=0
+  [ "${1:-}" = "all" ] && show_all=1
+
+  local -a all_ids=() all_names=() all_attacheds=()
+  local n=0 captains=0
   while IFS=$'\t' read -r id name alive attached; do
     [ "$alive" = "1" ] || continue
-    ids[$i]="$id"
-    names[$i]="$name"
-    attacheds[$i]="$attached"
-    i=$((i + 1))
+    all_ids[$n]="$id"
+    all_names[$n]="$name"
+    all_attacheds[$n]="$attached"
+    [[ "$name" == "[Captain]_"* ]] && captains=$((captains + 1))
+    n=$((n + 1))
   done < <(backend_list)
 
-  if [ "$i" -eq 0 ]; then
+  if [ "$n" -eq 0 ]; then
     _sls_resume_from_history
     return
   fi
+  [ "$captains" -eq 0 ] && show_all=1
 
   local -a _sls_tfiles=()
   _sls_index_transcripts
@@ -264,39 +270,65 @@ sls() {
   local _sls_id _sls_cwd
   while IFS=$'\t' read -r _sls_id _sls_cwd; do
     _sls_cwd_of["$_sls_id"]="$_sls_cwd"
-  done < <(printf '%s\n' "${ids[@]}" | backend_cwd_bulk)
+  done < <(printf '%s\n' "${all_ids[@]}" | backend_cwd_bulk)
 
-  echo ""
-  printf '%-5s %-34s %-10s %s\n' "" "Name" "Status" "State"
-  local j=0
-  while [ "$j" -lt "$i" ]; do
-    local label="Detached"
-    [ "${attacheds[$j]}" = "1" ] && label="Attached"
-    local state
-    state=$(_sls_session_state "${_sls_cwd_of[${ids[$j]}]:-}")
-    printf '[%2d] %-34s %-10s %s\n' "$j" "${names[$j]}" "$label" "$state"
-    j=$((j + 1))
+  while :; do
+    local -a ids=() names=() attacheds=()
+    local i=0 k=0
+    while [ "$k" -lt "$n" ]; do
+      if [ "$show_all" = "1" ] || [[ "${all_names[$k]}" == "[Captain]_"* ]]; then
+        ids[$i]="${all_ids[$k]}"
+        names[$i]="${all_names[$k]}"
+        attacheds[$i]="${all_attacheds[$k]}"
+        i=$((i + 1))
+      fi
+      k=$((k + 1))
+    done
+
+    echo ""
+    printf '%-5s %-34s %-10s %s\n' "" "Name" "Status" "State"
+    local j=0
+    while [ "$j" -lt "$i" ]; do
+      local label="Detached"
+      [ "${attacheds[$j]}" = "1" ] && label="Attached"
+      local state
+      state=$(_sls_session_state "${_sls_cwd_of[${ids[$j]}]:-}")
+      printf '[%2d] %-34s %-10s %s\n' "$j" "${names[$j]}" "$label" "$state"
+      j=$((j + 1))
+    done
+
+    local opt_all=-1 opt_hist="$i"
+    if [ "$show_all" = "0" ]; then
+      opt_all="$i"
+      opt_hist=$((i + 1))
+      printf '[%2d] list all sessions (%d live)...\n' "$opt_all" "$n"
+    fi
+    printf '[%2d] Claude Code session history...\n' "$opt_hist"
+    echo ""
+
+    local choice
+    read -r -p "Attach to # (Enter to skip): " choice
+    [ -z "$choice" ] && return
+    if ! [[ "$choice" =~ ^[0-9]+$ ]] || [ "$choice" -gt "$opt_hist" ]; then
+      echo "sls: invalid choice" >&2
+      return
+    fi
+    if [ "$choice" -eq "$opt_all" ]; then
+      show_all=1
+      continue
+    fi
+    if [ "$choice" -eq "$opt_hist" ]; then
+      _sls_resume_from_history
+      return
+    fi
+
+    if [ "${attacheds[$choice]}" = "1" ]; then
+      command screen -d -r "${ids[$choice]}"
+    else
+      eval "$(backend_attach_cmd "${ids[$choice]}")"
+    fi
+    return
   done
-  printf '[%2d] Claude Code session history...\n' "$i"
-  echo ""
-
-  local choice
-  read -r -p "Attach to # (Enter to skip): " choice
-  [ -z "$choice" ] && return
-  if ! [[ "$choice" =~ ^[0-9]+$ ]] || [ "$choice" -gt "$i" ]; then
-    echo "sls: invalid choice" >&2
-    return
-  fi
-  if [ "$choice" -eq "$i" ]; then
-    _sls_resume_from_history
-    return
-  fi
-
-  if [ "${attacheds[$choice]}" = "1" ]; then
-    command screen -d -r "${ids[$choice]}"
-  else
-    eval "$(backend_attach_cmd "${ids[$choice]}")"
-  fi
 }
 
 # st [message]: sets the current session's status (shown by the

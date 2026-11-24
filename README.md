@@ -40,7 +40,9 @@ Two more commands for managing sessions once you've got several running:
   `screen -ls` (no manifest involved), with a number to attach to;
   automatically does `-d -r` instead of a plain `-r` for a session
   that's attached elsewhere, so taking it over never just errors out.
-  Each row also shows **idle** (the session's last turn finished cleanly
+  By default it shows only captain sessions (`[Captain]_*`), with a
+  "list all sessions" entry to see the rest; `sls all` goes straight to
+  the full list. If no captains are live it shows everything. Each row also shows **idle** (the session's last turn finished cleanly
   — nothing outstanding) or **waiting** (still mid-turn: running, blocked
   on a permission prompt, or an unanswered question), read straight from
   that session's own Claude Code transcript. If nothing's live — or you
