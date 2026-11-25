@@ -242,14 +242,26 @@ _sls_session_state() {
 # every session. If no captains are live it shows everything. A last entry
 # always drops into the Claude Code session-history fallback (see
 # _sls_resume_from_history), which also runs when nothing is live at all.
+#
+# SLS_HIDE="a,b c" leaves those exact session names (case-sensitive,
+# comma- or whitespace-separated) out of every listing, as if they weren't
+# running; numbering and the live count are of what's shown. Meant for
+# screen captures. A name containing a space can't be listed in it.
 sls() {
   local show_all=0
   [ "${1:-}" = "all" ] && show_all=1
+
+  local -A hidden=()
+  local -a hide_list=()
+  local h
+  IFS=$', \t\n' read -r -a hide_list <<< "${SLS_HIDE:-}"
+  for h in "${hide_list[@]}"; do [ -n "$h" ] && hidden["$h"]=1; done
 
   local -a all_ids=() all_names=() all_attacheds=()
   local n=0 captains=0
   while IFS=$'\t' read -r id name alive attached; do
     [ "$alive" = "1" ] || continue
+    [ -n "${hidden[$name]:-}" ] && continue
     all_ids[$n]="$id"
     all_names[$n]="$name"
     all_attacheds[$n]="$attached"
