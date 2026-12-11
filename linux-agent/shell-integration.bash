@@ -237,7 +237,7 @@ _sls_session_state() {
 # sls [all]: lists live screen sessions straight from `screen -ls` (no
 # manifest involved) and attaches on pick -- using `-d -r` instead of
 # plain `-r` when the row is already Attached elsewhere, so taking it over
-# never just errors out. By default only captains ("[Captain]_*") are
+# never just errors out. By default only captains ("[Captain]_*") and Coach ("[Coach]_*") are
 # shown, with a trailing "list all" entry; `sls all` (or that entry) shows
 # every session. If no captains are live it shows everything. A last entry
 # always drops into the Claude Code session-history fallback (see
@@ -247,6 +247,10 @@ _sls_session_state() {
 # comma- or whitespace-separated) out of every listing, as if they weren't
 # running; numbering and the live count are of what's shown. Meant for
 # screen captures. A name containing a space can't be listed in it.
+# Top-tier sessions shown by default: captains, plus Coach (Brandon 11-29:
+# Coach is his single screen, outside the captain list).
+_sls_is_top() { [[ "$1" == "[Captain]_"* || "$1" == "[Coach]_"* ]]; }
+
 sls() {
   local show_all=0
   [ "${1:-}" = "all" ] && show_all=1
@@ -265,7 +269,7 @@ sls() {
     all_ids[$n]="$id"
     all_names[$n]="$name"
     all_attacheds[$n]="$attached"
-    [[ "$name" == "[Captain]_"* ]] && captains=$((captains + 1))
+    _sls_is_top "$name" && captains=$((captains + 1))
     n=$((n + 1))
   done < <(backend_list)
 
@@ -288,7 +292,7 @@ sls() {
     local -a ids=() names=() attacheds=()
     local i=0 k=0
     while [ "$k" -lt "$n" ]; do
-      if [ "$show_all" = "1" ] || [[ "${all_names[$k]}" == "[Captain]_"* ]]; then
+      if [ "$show_all" = "1" ] || _sls_is_top "${all_names[$k]}"; then
         ids[$i]="${all_ids[$k]}"
         names[$i]="${all_names[$k]}"
         attacheds[$i]="${all_attacheds[$k]}"
