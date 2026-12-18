@@ -182,6 +182,35 @@ Two things to expect:
 **Verify:** open Windows Terminal's profile dropdown — the profiles
 should appear without restarting it.
 
+### 6b. Plain SSH hosts (no PuTTY session needed)
+
+`src/hosts.conf` lists hosts that get a dropdown profile running
+`ssh.exe <alias>` (`name|ssh alias|tab color|icon`). It ships with
+`samiam` and `samiam-cable`. Each alias must be a `Host` in this PC's
+`~/.ssh/config`, for example:
+
+```sshconfig
+Host samiam
+    HostName 45.17.187.81
+    Port 2222
+    User samiam
+    IdentityFile ~/.ssh/samiam_ed25519
+
+# the direct cable between this PC and samiam
+Host samiam-cable
+    HostName 169.254.77.2
+    User samiam
+    IdentityFile ~/.ssh/samiam_ed25519
+```
+
+```powershell
+powershell -File src\New-SshHostProfiles.ps1 -WhatIf   # inspect first
+powershell -File src\New-SshHostProfiles.ps1
+```
+
+It writes its own fragment, `ssh-hosts.json`, beside the PuTTY one, so
+re-running either script never removes the other's profiles.
+
 ---
 
 ## 7. Register the servers
