@@ -13,7 +13,7 @@ _v1, 2026-12-20. Written by the BigMo session at Brandon's direction. Public rep
 ## Where things live
 - **This repo is public** (GitHub `scuzzydude/scoot-win-term`). The Windows side is in `src/`, the Linux side in `linux-agent/`.
 - **Host addresses, ports and user names** go in a private site file on samiam, outside the repo. Ask the Coach for its location, or create `~/.config/scoot-term/site.conf` (mode 600) and tell the Coach.
-- **The kit is built on samiam (the lab) and published on dreamlab (the edge),** per RIM v0.10 §12 (`~/scoot/docs/RIM_architecture_v0.10.md`). Publishing to dreamlab needs Brandon's go-ahead each time a new kind of thing goes up.
+- **The kit is built on samiam (the lab) and published on dreamlab (the edge),** per RIM v0.10 §12 (`~/coach/RIM_architecture_v0.10.md` on samiam; original on the scoot repo's `main`). Publishing to dreamlab needs Brandon's go-ahead each time a new kind of thing goes up.
 
 ## Rules
 - **Keys are abstract.** Code asks a key provider for a key by purpose, never by file name (spec §4).
