@@ -28,12 +28,30 @@ if (-not (Test-Path $HostsConfPath)) { throw "Not found: $HostsConfPath" }
 $defaultIcon = 'ms-appx:///ProfileIcons/{9acb9455-ca41-5af7-950f-6bca1bc9722f}.png'
 $profiles = @()
 
+# Only hosts this PC can actually reach get a profile: the alias must be a Host in
+# ~/.ssh/config. So one hosts.conf serves every PC (the laptop has no samiam-cable).
+$sshConfig = Join-Path $HOME '.ssh\config'
+$aliases = @{}
+if (Test-Path $sshConfig) {
+    foreach ($l in Get-Content $sshConfig) {
+        if ($l -match '^\s*Host\s+(.+)$') {
+            foreach ($a in ($Matches[1] -split '\s+')) { if ($a -and $a -notmatch '[*?!]') { $aliases[$a.ToLower()] = $true } }
+        }
+    }
+} else {
+    Write-Warning "No $sshConfig. Every host will be skipped."
+}
+
 foreach ($line in Get-Content $HostsConfPath) {
     $t = $line.Trim()
     if (-not $t -or $t.StartsWith('#')) { continue }
     $f = $t -split '\|'
     $name  = $f[0].Trim()
     $alias = if ($f.Count -gt 1 -and $f[1].Trim()) { $f[1].Trim() } else { $name }
+    if (-not $aliases.ContainsKey($alias.ToLower())) {
+        Write-Host "Skipping '$name': no 'Host $alias' in $sshConfig" -ForegroundColor DarkYellow
+        continue
+    }
     $color = if ($f.Count -gt 2) { $f[2].Trim() } else { '' }
     $icon  = $defaultIcon
     if ($f.Count -gt 3 -and $f[3].Trim()) {
