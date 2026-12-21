@@ -1,0 +1,36 @@
+# scoot-term private site file: EXAMPLE with fake values (documentation addresses).
+# The real one lives at ~/.config/scoot-term/site.conf on samiam, mode 600, and is never
+# committed. tools/build-scoot-term.sh encrypts it into the kit's site.enc.
+#
+# [host <ssh alias>]   one per host. The alias is what ssh and the Terminal dropdown use.
+#   hostname, port, user   how to reach it from outside (required: hostname, user)
+#   purpose                which key it needs (default: the alias). Keys are asked for by purpose.
+#   name, color, icon      Terminal dropdown entry (icon relative to the kit's src\)
+#   hostkey                the host's public host key ("ssh-ed25519 AAAA..."); may repeat.
+#                          When given, the kit checks the host against it (no trust-on-first-use).
+#
+# [travel-key <id>]    a dedicated, revocable key carried encrypted in the kit (provider "carried")
+#   file                   private key file on samiam (made by tools/new-travel-key.sh)
+#   purposes               space-separated purposes it serves
+
+[host samiam]
+hostname = 203.0.113.10
+port = 2222
+user = example
+purpose = samiam
+name = samiam
+color = #107C10
+icon = logo\white_on_transparent_scoot.png
+hostkey = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLE
+
+[host bigmo]
+hostname = 198.51.100.20
+user = example
+purpose = dreamlab
+name = dreamlab
+color = #CA5010
+icon = logo\whilte_on_black_scoot.png
+
+[travel-key travel1]
+file = ~/.config/scoot-term/keys/travel_20261221_ed25519
+purposes = samiam dreamlab

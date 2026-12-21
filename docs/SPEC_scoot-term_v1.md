@@ -1,4 +1,4 @@
-_Version: v1 | 2026-12-20 14:02 CT | Draft spec for the `scoot-term` agent on samiam. Nothing here is built yet. Written by the BigMo session at Brandon's direction. Public repo: this file names no host address, user name or key, and must never._
+_Version: v1 | 2026-12-20 14:02 CT (§3 decision added 2026-12-21 by scoot-term) | Draft spec for the `scoot-term` agent on samiam. Nothing here is built yet. Written by the BigMo session at Brandon's direction. Public repo: this file names no host address, user name or key, and must never._
 
 # scoot-term: Brandon's environment on any Windows machine
 
@@ -38,6 +38,8 @@ Windows' built-in zip support opens only the legacy *ZipCrypto* encryption. That
 - **A wrong password** fails cleanly, with no partial output.
 
 **Alternative, if Brandon prefers a single "zip with a password":** an AES-256 zip, which needs 7-Zip on every machine. Ask him; the default stands until he answers.
+
+**Decided 2026-12-21 (Brandon, through the Coach's brief): the default.** Plain outer zip, AES-256 `site.enc` inside, no 7-Zip. As built: format `SCT1`, AES-256-CBC with HMAC-SHA256 (encrypt-then-MAC; .NET Framework has no AES-GCM), keys from PBKDF2-SHA256 at 600,000 iterations. Layout in `src/modules/SiteCrypto.psm1`.
 
 ## 4. Keys: the provider interface
 
