@@ -29,6 +29,17 @@ Import-Module (Join-Path $here 'modules\FragmentWriter.psm1') -Force
 Import-Module (Join-Path $here 'modules\Guid.psm1') -Force
 Import-Module (Join-Path $here 'modules\SshConfigResolver.psm1') -Force
 
+# Tab colors for these dropdown profiles come from servers.conf (the same
+# registry Start-AgentSession.ps1 uses for its dynamic picker), so there is
+# one place that maps a host name to a color instead of two. A PuTTY session
+# name not listed there (e.g. 'steve_user') just gets no tabColor -- WT's
+# own default -- same as before this lookup existed.
+. (Join-Path $here 'Get-AgentManifest.ps1')
+$serverColors = @{}
+foreach ($reg in (Read-ServerRegistry -Path (Join-Path $here 'servers.conf'))) {
+    $serverColors[$reg.HostName.ToLower()] = $reg.Color
+}
+
 $sessions = Get-PuttySessions
 if (-not $sessions -or $sessions.Count -eq 0) {
     Write-Warning "No PuTTY sessions found. Nothing to convert."
@@ -83,7 +94,7 @@ foreach ($s in $sessions) {
 
     $guid = New-DeterministicGuid -Name "scoot-win-term/putty/$($s.Name)"
 
-    $profiles += [PSCustomObject]@{
+    $p = [ordered]@{
         guid        = "{$guid}"
         name        = $s.Name
         commandline = $commandLine
@@ -92,6 +103,9 @@ foreach ($s in $sessions) {
         icon        = if ($iconOverrides.ContainsKey($s.Name)) { $iconOverrides[$s.Name] } else { $defaultIcon }
         hidden      = $false
     }
+    $tabColor = $serverColors[$s.Name.ToLower()]
+    if ($tabColor) { $p.tabColor = $tabColor }
+    $profiles += [PSCustomObject]$p
 }
 
 if ($profiles.Count -eq 0) {
