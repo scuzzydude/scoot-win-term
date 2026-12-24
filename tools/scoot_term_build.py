@@ -189,8 +189,19 @@ def load_wt_settings(terminal: dict):
 
 
 def build_payload(site: dict, version: int, commit: str) -> dict:
+    # Tab name, colour and icon default to the repo's hosts.conf (name|alias|color|icon), the
+    # same list the desktop uses, so colour changes there reach the kit.
+    conf = {}
+    with open(os.path.join(REPO, "src", "hosts.conf"), encoding="utf-8") as f:
+        for line in f:
+            t = line.strip()
+            if t and not t.startswith("#"):
+                fl = [x.strip() for x in t.split("|")] + ["", "", ""]
+                conf.setdefault(fl[1] or fl[0], {"name": fl[0], "color": fl[2], "icon": fl[3]})
     hosts = []
     for h in site["hosts"]:
+        for k, v in conf.get(h["alias"], {}).items():
+            h.setdefault(k, v)
         hosts.append({
             "alias": h["alias"],
             "hostname": h["hostname"],
