@@ -267,8 +267,15 @@ LAUNCHER = (
 )
 
 
-def next_version(dist: str) -> int:
-    seen = [int(m.group(1)) for f in os.listdir(dist) if (m := re.fullmatch(r"scoot-term_v(\d+)\.zip", f))]
+def next_version(root: str) -> int:
+    """Highest kit version found in root or in its vN/ folders, plus one."""
+    seen = []
+    for dirpath, dirs, files in os.walk(root):
+        if dirpath != root and not re.fullmatch(r"v\d+", os.path.basename(dirpath)):
+            dirs[:] = []
+            continue
+        seen += [int(m.group(1)) for f in files if (m := re.fullmatch(r"scoot-term_v(\d+)\.zip", f))]
+        seen += [int(d[1:]) for d in dirs if re.fullmatch(r"v\d+", d)]
     return max(seen, default=0) + 1
 
 
@@ -290,8 +297,10 @@ def read_password(args) -> bytes:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--site", default=os.path.expanduser("~/.config/scoot-term/site.conf"))
-    ap.add_argument("--dist", default=os.path.expanduser("~/scoot-term-dist"),
-                    help="output folder (outside the repo); default ~/scoot-term-dist")
+    ap.add_argument("--out", default=os.path.expanduser("~/RIM/outbox/scoot-term"),
+                    help="output root (outside the repo); kit N goes to <out>/vN/scoot-term_vN.zip. "
+                         "Default ~/RIM/outbox/scoot-term (the exchange outbox)")
+    ap.add_argument("--dist", help="flat output folder instead of <out>/vN/ (test builds)")
     ap.add_argument("--password-file", help="mode-600 file whose first line is the password")
     ap.add_argument("--allow-dirty", action="store_true", help="build even if src/ has uncommitted changes")
     args = ap.parse_args()
@@ -300,10 +309,13 @@ def main():
         sys.exit("src/ or tools/ has uncommitted changes. Commit first (or --allow-dirty for a test build).")
     commit = git("rev-parse", "--short", "HEAD").strip()
 
-    os.makedirs(args.dist, mode=0o700, exist_ok=True)
-    version = next_version(args.dist)
+    root = args.dist or args.out
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    version = next_version(root)
+    outdir = args.dist or os.path.join(root, f"v{version}")
+    os.makedirs(outdir, mode=0o700, exist_ok=True)
     zip_name = f"scoot-term_v{version}.zip"
-    zip_path = os.path.join(args.dist, zip_name)
+    zip_path = os.path.join(outdir, zip_name)
 
     site = parse_site(args.site)
     payload = build_payload(site, version, commit)
