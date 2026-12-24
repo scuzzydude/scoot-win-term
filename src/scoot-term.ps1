@@ -313,7 +313,7 @@ function Invoke-Trusted {
     # 6. Desktop Terminal settings (schemes, key bindings, defaults) and the agents profile
     $wtBackup = $null
     if ($WhatIf) {
-        Plan "write fragment ${ToolsFragment}: agents profile + $(@($site.wt.schemes).Count) desktop colour scheme(s)"
+        Plan "write fragment ${ToolsFragment}: agents profile + $(if ($site.wt) { @($site.wt.schemes).Count } else { 0 }) desktop colour scheme(s)"
         if ($site.wt) { Plan "merge $(@($site.wt.actions).Count) action(s), $(@($site.wt.keybindings).Count) key binding(s), profile defaults and global settings into this machine's Terminal settings.json (backup first)" }
         else { Plan "no desktop Terminal settings in this kit: settings.json untouched" }
     } else {
