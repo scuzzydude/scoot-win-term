@@ -30,7 +30,13 @@ Trusted mode
     "# <<< scoot-term <<<". Re-running replaces only that block.
   - A new key is made for this machine (comment scoot-term:<machine>:<date>). Its public
     half is shown so it can be added to each host; the script then tests the connection.
-  - The Windows Terminal dropdown gets one profile per host.
+  - The Windows Terminal dropdown gets one profile per host (with the desktop's tab
+    colours), an "agents (scoot)" profile for the agent picker, and the desktop's colour
+    schemes. "samiam panels" opens samiam with Cockpit, Portainer and mission control on
+    localhost:9090, :9443 and :8082.
+  - If the kit carries the desktop's Terminal settings, its key bindings, actions, profile
+    defaults (font etc.) and global settings are merged into this machine's settings.json.
+    The desktop wins on conflicts; the old file is kept as settings.json.before-scoot-term-<time>.
   - -Uninstall removes the block, the dropdown file, the keys it made and the install
     folder, and lists the key comments to delete from the hosts' authorized_keys.
 

@@ -107,6 +107,8 @@ function New-SshConfigText($Site, $Keys, [string]$KnownHostsFile, [switch]$Guest
         [void]$sb.AppendLine("    IdentityFile $(SshPath $k.Path)")
         [void]$sb.AppendLine("    IdentitiesOnly yes")
         [void]$sb.AppendLine("    ForwardAgent no")
+        if ($h.proxyjump) { [void]$sb.AppendLine("    ProxyJump $($h.proxyjump)") }
+        foreach ($o in @($h.ssh)) { if ($o) { [void]$sb.AppendLine("    $o") } }
         $pinned = @($h.hostkeys | Where-Object { $_ }).Count -gt 0
         if ($pinned) {
             # Host keys carried in site.enc: check against them, under an alias of their own.
@@ -141,6 +143,103 @@ function Write-HostsConf($Site, [string]$Path) {
     $lines = @('# Written by scoot-term from the kit. name|ssh alias|tab color|icon')
     foreach ($h in $Site.hosts) { $lines += "$($h.name)|$($h.alias)|$($h.color)|$($h.icon)" }
     [IO.File]::WriteAllLines($Path, [string[]]$lines, $Utf8NoBom)
+}
+
+# =========================================================================== Terminal settings
+$ToolsFragment = 'scoot-term-desktop.json'
+
+function ConvertFrom-Jsonc([string]$Text) {
+    # Windows Terminal's settings.json allows comments and trailing commas; ConvertFrom-Json
+    # in PowerShell 5.1 allows neither. Strip both, outside strings only.
+    $sb = New-Object Text.StringBuilder; $i = 0; $n = $Text.Length; $inStr = $false
+    while ($i -lt $n) {
+        $c = $Text[$i]
+        if ($inStr) {
+            [void]$sb.Append($c)
+            if ($c -eq '\' -and $i + 1 -lt $n) { [void]$sb.Append($Text[$i + 1]); $i += 2; continue }
+            if ($c -eq '"') { $inStr = $false }
+            $i++
+        } elseif ($c -eq '"') { $inStr = $true; [void]$sb.Append($c); $i++ }
+        elseif ($c -eq '/' -and $i + 1 -lt $n -and $Text[$i + 1] -eq '/') { while ($i -lt $n -and $Text[$i] -ne "`n") { $i++ } }
+        elseif ($c -eq '/' -and $i + 1 -lt $n -and $Text[$i + 1] -eq '*') { $j = $Text.IndexOf('*/', $i + 2); $i = if ($j -lt 0) { $n } else { $j + 2 } }
+        elseif ($c -eq ',') {
+            $j = $i + 1; while ($j -lt $n -and [char]::IsWhiteSpace($Text[$j])) { $j++ }
+            if ($j -lt $n -and ($Text[$j] -eq '}' -or $Text[$j] -eq ']')) { $i++ } else { [void]$sb.Append($c); $i++ }
+        } else { [void]$sb.Append($c); $i++ }
+    }
+    $sb.ToString() | ConvertFrom-Json
+}
+
+function Set-Prop($Obj, [string]$Name, $Value) { $Obj | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force }
+
+function Get-TerminalSettingsPath {
+    foreach ($c in @(
+        (Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'),
+        (Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\LocalState\settings.json'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\Windows Terminal\settings.json'))) {
+        if (Test-Path -LiteralPath $c) { return $c }
+    }
+    # Terminal never opened here: write the packaged location if the package exists.
+    $pkg = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState'
+    if (Test-Path -LiteralPath (Split-Path $pkg)) { return (Join-Path $pkg 'settings.json') }
+    return $null
+}
+
+function Merge-TerminalSettings($Wt) {
+    # Desktop key bindings, actions, profile defaults and global settings into this machine's
+    # settings.json (desktop wins on conflicts). Backs the file up first. Returns the backup path.
+    $path = Get-TerminalSettingsPath
+    if (-not $path) { Say "Windows Terminal not found: desktop key bindings and settings skipped." DarkYellow; return $null }
+    $s = if (Test-Path -LiteralPath $path) { ConvertFrom-Jsonc ([IO.File]::ReadAllText($path)) } else { [pscustomobject]@{} }
+    if (-not $s) { $s = [pscustomobject]@{} }
+
+    foreach ($p in $Wt.globals.PSObject.Properties) { Set-Prop $s $p.Name $p.Value }
+
+    if (-not $s.profiles) { Set-Prop $s 'profiles' ([pscustomobject]@{ defaults = [pscustomobject]@{}; list = @() }) }
+    if ($s.profiles -is [array]) { Set-Prop $s 'profiles' ([pscustomobject]@{ defaults = [pscustomobject]@{}; list = $s.profiles }) }
+    if (-not $s.profiles.defaults) { Set-Prop $s.profiles 'defaults' ([pscustomobject]@{}) }
+    foreach ($p in $Wt.defaults.PSObject.Properties) { Set-Prop $s.profiles.defaults $p.Name $p.Value }
+
+    # actions: same id = replaced; old-style actions with the same keys = replaced
+    $acts = @($s.actions | Where-Object { $_ })
+    foreach ($a in @($Wt.actions)) {
+        if ($a.id) { $acts = @($acts | Where-Object { $_.id -ne $a.id }) }
+        if ($a.keys) { $acts = @($acts | Where-Object { -not ($_.keys -and ("$($_.keys)" -eq "$($a.keys)")) }) }
+        $acts += $a
+    }
+    Set-Prop $s 'actions' $acts
+    # keybindings (newer format, {id, keys}): same keys = replaced
+    $kb = @($s.keybindings | Where-Object { $_ })
+    foreach ($b in @($Wt.keybindings)) { $kb = @($kb | Where-Object { "$($_.keys)" -ne "$($b.keys)" }); $kb += $b }
+    if ($kb.Count) { Set-Prop $s 'keybindings' $kb }
+    if (@($Wt.themes).Count) {
+        $th = @($s.themes | Where-Object { $_ })
+        foreach ($t in @($Wt.themes)) { $th = @($th | Where-Object { $_.name -ne $t.name }); $th += $t }
+        Set-Prop $s 'themes' $th
+    }
+
+    $backup = $null
+    if (Test-Path -LiteralPath $path) {
+        $backup = "$path.before-scoot-term-$(Get-Date -Format yyyyMMdd-HHmmss)"
+        Copy-Item -LiteralPath $path -Destination $backup
+    } else { New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null }
+    Write-TextFile $path ($s | ConvertTo-Json -Depth 30)
+    Say "Terminal: merged desktop key bindings and settings into $path" Green
+    if ($backup) { Say "          backup of the old file: $backup" DarkGray }
+    $backup
+}
+
+function Write-ToolsFragment($Wt, [string]$AppDir) {
+    # Desktop colour schemes + an "agents" profile (the agent picker), as a fragment of its own.
+    $agentsProfile = [pscustomobject][ordered]@{
+        guid        = "{$(New-DeterministicGuid -Name 'scoot-win-term/scoot-term/agents')}"
+        name        = 'agents (scoot)'
+        commandline = "powershell.exe -NoProfile -ExecutionPolicy Bypass -NoExit -File `"$AppDir\Start-AgentSession.ps1`""
+        tabTitle    = 'agents'
+        hidden      = $false
+    }
+    $schemes = if ($Wt) { @($Wt.schemes) } else { @() }
+    Write-TerminalFragment -Profiles @($agentsProfile) -Schemes $schemes -FragmentFileName $ToolsFragment
 }
 
 # =========================================================================== trusted
@@ -194,6 +293,7 @@ function Invoke-Trusted {
         Say "`nThis machine's key ($($k.Comment)) must be in ~/.ssh/authorized_keys on: $(($hostsFor | ForEach-Object alias) -join ', ')" Cyan
         Write-Host $k.PublicKey
         if ($WhatIf) { continue }
+        try { Set-Clipboard -Value $k.PublicKey; Say "(copied to the clipboard)" DarkGray } catch { }
         $ans = Read-Host "Add that line on each host (or ask the host's session to), then press Enter to test. S = skip"
         if ($ans -match '^[sS]') { continue }
         foreach ($h in $hostsFor) {
@@ -210,7 +310,21 @@ function Invoke-Trusted {
         & (Join-Path $appDir 'New-SshHostProfiles.ps1') -HostsConfPath $hostsConf
     }
 
-    # 6. State, for -Uninstall
+    # 6. Desktop Terminal settings (schemes, key bindings, defaults) and the agents profile
+    $wtBackup = $null
+    if ($WhatIf) {
+        Plan "write fragment ${ToolsFragment}: agents profile + $(@($site.wt.schemes).Count) desktop colour scheme(s)"
+        if ($site.wt) { Plan "merge $(@($site.wt.actions).Count) action(s), $(@($site.wt.keybindings).Count) key binding(s), profile defaults and global settings into this machine's Terminal settings.json (backup first)" }
+        else { Plan "no desktop Terminal settings in this kit: settings.json untouched" }
+    } else {
+        Import-Module (Join-Path $appDir 'modules\FragmentWriter.psm1') -Force
+        Import-Module (Join-Path $appDir 'modules\Guid.psm1') -Force
+        $f = Write-ToolsFragment $site.wt $appDir
+        Say "Terminal: agents profile$(if ($site.wt) { ' and desktop colour schemes' }) in $f" Green
+        if ($site.wt) { $wtBackup = Merge-TerminalSettings $site.wt }
+    }
+
+    # 7. State, for -Uninstall
     if (-not $WhatIf) {
         $prior = if (Test-Path -LiteralPath $StatePath) { Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json } else { $null }
         $keyList = @($keys.Values | Sort-Object Path -Unique | ForEach-Object { [ordered]@{ path = $_.Path; provider = $_.Provider; comment = $_.Comment } })
@@ -222,6 +336,8 @@ function Invoke-Trusted {
             app_copied  = (-not $useRepo)
             keys        = $keyList
             fragment    = 'ssh-hosts.json'
+            fragments   = @('ssh-hosts.json', $ToolsFragment)
+            wt_backup   = $(if ($wtBackup) { $wtBackup } elseif ($prior -and $prior.wt_backup) { $prior.wt_backup } else { $null })
         }
         [IO.File]::WriteAllText($StatePath, ($state | ConvertTo-Json -Depth 5), $Utf8NoBom)
         Say "`nDone. Open Windows Terminal's dropdown (restart it if the hosts don't show). Undo with: scoot-term.cmd -Uninstall" Green
@@ -244,13 +360,15 @@ function Invoke-Uninstall {
         }
     }
     if ($state) {
-        $frag = Join-Path $env:LOCALAPPDATA "Microsoft\Windows Terminal\Fragments\scoot-win-term\$($state.fragment)"
-        if (Test-Path -LiteralPath $frag) {
+        $fdir = Join-Path $env:LOCALAPPDATA "Microsoft\Windows Terminal\Fragments\scoot-win-term"
+        $names = if ($state.fragments) { @($state.fragments) } else { @($state.fragment) }
+        foreach ($fn in $names) {
+            $frag = Join-Path $fdir $fn
+            if (-not (Test-Path -LiteralPath $frag)) { continue }
             if ($WhatIf) { Plan "delete $frag" } else { Remove-Item -LiteralPath $frag -Force }
             $receipt.Add("Terminal fragment $frag")
-            $fdir = Split-Path $frag
-            if (-not $WhatIf -and -not (Get-ChildItem -LiteralPath $fdir -Force)) { Remove-Item -LiteralPath $fdir -Force; $receipt.Add("empty folder $fdir") }
         }
+        if (-not $WhatIf -and (Test-Path -LiteralPath $fdir) -and -not (Get-ChildItem -LiteralPath $fdir -Force)) { Remove-Item -LiteralPath $fdir -Force; $receipt.Add("empty folder $fdir") }
         $revoke = @()
         foreach ($k in @($state.keys)) {
             if (-not (Test-Path -LiteralPath $k.path)) { continue }
@@ -275,6 +393,10 @@ function Invoke-Uninstall {
     if ($revoke) {
         Say "`nRevoke on each host: delete the authorized_keys line ending in" Cyan
         $revoke | Sort-Object -Unique | ForEach-Object { Say "  $_" }
+    }
+    if ($state -and $state.wt_backup) {
+        Say "`nTerminal settings.json keeps the merged desktop settings. To go back, restore:" Cyan
+        Say "  $($state.wt_backup)"
     }
     if ($WhatIf) { Say "(-WhatIf: nothing was removed)" Yellow }
 }

@@ -69,15 +69,19 @@ def unseal(blob: bytes, password: bytes) -> bytes:
 # ---------------------------------------------------------------- site file
 
 def parse_site(path: str) -> dict:
-    """Sections: [host <alias>] and [travel-key <id>]. key = value lines; hostkey may repeat."""
+    """Sections: [host <alias>], [travel-key <id>], [terminal]. key = value lines;
+    hostkey and ssh may repeat."""
     st = os.stat(path)
     if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
         sys.exit(f"Refusing: {path} is readable by others. chmod 600 it.")
-    hosts, keys, cur = [], [], None
+    hosts, keys, terminal, cur = [], [], {}, None
     with open(path, encoding="utf-8") as f:
         for n, raw in enumerate(f, 1):
             line = raw.strip()
             if not line or line.startswith("#"):
+                continue
+            if line == "[terminal]":
+                cur = terminal
                 continue
             m = re.fullmatch(r"\[(host|travel-key)\s+([A-Za-z0-9._-]+)\]", line)
             if m:
@@ -87,15 +91,101 @@ def parse_site(path: str) -> dict:
             if cur is None or "=" not in line:
                 sys.exit(f"{path}:{n}: expected [section] or key = value")
             k, v = (s.strip() for s in line.split("=", 1))
-            if k == "hostkey":
-                cur.setdefault("hostkeys", []).append(v)
+            if k in ("hostkey", "ssh"):
+                cur.setdefault(k + "s", []).append(v)
             else:
                 cur[k] = v
     for h in hosts:
         for req in ("hostname", "user"):
             if not h.get(req) or "CHANGE_ME" in h.get(req, ""):
                 sys.exit(f"Site file: host '{h['alias']}' has no real '{req}' yet.")
-    return {"hosts": hosts, "keys": keys}
+    return {"hosts": hosts, "keys": keys, "terminal": terminal}
+
+
+def strip_jsonc(text: str) -> str:
+    """Windows Terminal's settings.json allows // and /* */ comments and trailing commas."""
+    out, i, n, in_str = [], 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if c == "\\":
+                out.append(text[i + 1]); i += 2; continue
+            if c == '"':
+                in_str = False
+            i += 1
+        elif c == '"':
+            in_str = True; out.append(c); i += 1
+        elif text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+        else:
+            out.append(c); i += 1
+    text, out, in_str = "".join(out), [], False  # second pass: drop trailing commas outside strings
+    for i, c in enumerate(text):
+        if in_str:
+            if c == '"' and not _escaped(text, i):
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c == "," and text[i + 1:].lstrip()[:1] in ("}", "]"):
+            continue
+        out.append(c)
+    return "".join(out)
+
+
+def _escaped(text: str, i: int) -> bool:
+    n = 0
+    while i - 1 - n >= 0 and text[i - 1 - n] == "\\":
+        n += 1
+    return n % 2 == 1
+
+
+# Top-level Windows Terminal settings that are machine-specific and are not carried.
+WT_SKIP = {"$schema", "$help", "profiles", "schemes", "actions", "keybindings", "defaultProfile",
+           "newTabMenu", "startupActions", "initialPosition", "themes"}
+
+
+def load_wt_settings(terminal: dict):
+    """The desktop's Windows Terminal settings (optional): schemes, actions, key bindings,
+    profile defaults and global settings. Desktop profiles themselves are not carried:
+    their GUIDs and paths belong to the desktop."""
+    path = os.path.expanduser(terminal.get("settings", ""))
+    frag = os.path.expanduser(terminal.get("putty_fragment", ""))
+    d = {}
+    if path and os.path.isfile(path):
+        with open(path, encoding="utf-8-sig") as f:
+            d = json.loads(strip_jsonc(f.read()))
+    elif path:
+        print(f"Note: no desktop Terminal settings at {path}; building without them.")
+    if frag and os.path.isfile(frag):
+        # The PuTTY conversion's colour schemes live in its fragment, not in settings.json.
+        with open(frag, encoding="utf-8-sig") as f:
+            fs = json.loads(strip_jsonc(f.read())).get("schemes", [])
+        names = {x.get("name") for x in d.get("schemes", [])}
+        d.setdefault("schemes", []).extend(x for x in fs if x.get("name") not in names)
+        print(f"PuTTY     {len(fs)} colour schemes from {frag}")
+    elif frag:
+        print(f"Note: no PuTTY fragment at {frag}; building without its colour schemes.")
+    if not d:
+        return None
+    profiles = d.get("profiles", {})
+    defaults = profiles.get("defaults", {}) if isinstance(profiles, dict) else {}
+    wt = {
+        "schemes": d.get("schemes", []),
+        "actions": d.get("actions", []),
+        "keybindings": d.get("keybindings", []),
+        "defaults": defaults,
+        "globals": {k: v for k, v in d.items() if k not in WT_SKIP},
+        "themes": d.get("themes", []),
+    }
+    print(f"Terminal  {len(wt['schemes'])} schemes, {len(wt['actions'])} actions, "
+          f"{len(wt['keybindings'])} key bindings, {len(wt['defaults'])} profile defaults, "
+          f"{len(wt['globals'])} global settings from {path}")
+    return wt
 
 
 def build_payload(site: dict, version: int, commit: str) -> dict:
@@ -111,6 +201,8 @@ def build_payload(site: dict, version: int, commit: str) -> dict:
             "color": h.get("color", ""),
             "icon": h.get("icon", ""),
             "hostkeys": h.get("hostkeys", []),
+            "proxyjump": h.get("proxyjump", ""),
+            "ssh": h.get("sshs", []),
         })
     keys, purposes = [], {}
     for k in site["keys"]:
@@ -136,6 +228,7 @@ def build_payload(site: dict, version: int, commit: str) -> dict:
         "hosts": hosts,
         "keys": keys,
         "purposes": purposes,
+        "wt": load_wt_settings(site.get("terminal", {})),
     }
 
 
