@@ -40,9 +40,12 @@ screen_list() {
   '
 }
 
+# Shell-quoted: callers eval this locally, and the Windows picker hands it to
+# the remote shell over ssh. Unquoted, a Codex name like "(Coach)_X" is a
+# syntax error and a Claude name like "[Coach]_X" is a glob.
 screen_attach_cmd() {
   local id="$1"
-  echo "screen -r ${id}"
+  printf 'screen -r %q\n' "$id"
 }
 
 # screen_cwd <id> -> real working directory of the foreground `claude`

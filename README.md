@@ -34,19 +34,37 @@ echo 'source "$HOME/scoot-win-term/linux-agent/shell-integration.bash"' >> ~/.ba
 Requires an existing `claude()` wrapper in `.bashrc` that launches Claude
 Code the way you want (`sn` calls it, doesn't replace it).
 
+`sn codex` starts a Codex session instead (or set `SN_FRONTEND=codex`). It runs
+`$SN_CODEX_CMD`, default `codex`, so put any sandbox or approval flags there. `sn`
+rewrites the name's brackets to match: `[Coach]_X` becomes `(Coach)_X` for Codex, and
+back again for Claude Code. Codex sessions aren't bound in the event log, because the
+binder reads Claude Code's session store.
+
 Two more commands for managing sessions once you've got several running:
 
 - `sls` — lists every live `screen` session on this server straight from
   `screen -ls` (no manifest involved), with a number to attach to;
   automatically does `-d -r` instead of a plain `-r` for a session
   that's attached elsewhere, so taking it over never just errors out.
-  By default it shows only captain sessions (`[Captain]_*`) and Coach
-  (`[Coach]_*`), with a "list all sessions" entry to see the rest;
+  By default it shows only captain sessions (`[Captain]_*`, `(Captain)_*`) and Coach
+  (`[Coach]_*`, `(Coach)_*`), with a "list all sessions" entry to see the rest;
   `sls all` goes straight to the full list. If neither is live it shows
-  everything. Each row also shows **idle** (the session's last turn finished cleanly
-  — nothing outstanding) or **waiting** (still mid-turn: running, blocked
-  on a permission prompt, or an unanswered question), read straight from
-  that session's own Claude Code transcript. If nothing's live — or you
+  everything. Columns, read from each session's own files by
+  `linux-agent/lib/sls_info.py` (read-only, metadata only, about 0.2 s for 40 sessions):
+
+  | Column | Claude Code | Codex |
+  |---|---|---|
+  | State | its own status: busy / idle / waiting / shell | busy / idle from its rollout; `new` before the first prompt |
+  | Model, Effort | newest model and reasoning effort used | from the rollout; from `~/.codex/config.toml` while `new` |
+  | Sub | subagents that wrote in the last 5 minutes | `-` |
+  | Ctx | prompt size of the newest model call | same |
+  | Last | time since its transcript changed (7m, 3h, 2d) | time since its rollout changed |
+
+  **Front-end notation:** `[Role]_Name` runs Claude Code, `(Role)_Name` runs Codex —
+  `[Coach]_SteveAI` vs `(Coach)_SteveAI`. The front-end is read from the process tree,
+  not the name, and a name whose brackets don't match gets a `*`.
+  Without `python3` the columns show `-` and State falls back to the old
+  transcript-tail check (idle / waiting). If nothing's live — or you
   pick the trailing "session history" entry — it falls back to the last
   10 directories Claude Code actually ran in (from Claude Code's own
   session store) and starts `claude --continue` in whichever one you

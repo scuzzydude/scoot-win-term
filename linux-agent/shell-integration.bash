@@ -8,13 +8,43 @@ source "$SCOOT_TERM_AGENT_DIR/lib/backend.sh"
 source "$SCOOT_TERM_AGENT_DIR/lib/manifest.sh"
 source "$SCOOT_TERM_AGENT_DIR/lib/events.sh"
 
+# Front-end notation in session names: [Role]_X runs Claude Code, (Role)_X runs
+# Codex -- e.g. [Coach]_SteveAI vs (Coach)_SteveAI. sn rewrites the brackets to
+# match the front-end it launches; sls flags a name whose brackets don't match
+# what is actually running under it.
+_sn_notation() {
+  local fe="$1" name="$2"
+  if [ "$fe" = "codex" ] && [[ "$name" =~ ^\[([^]]+)\](.*)$ ]]; then
+    name="(${BASH_REMATCH[1]})${BASH_REMATCH[2]}"
+  elif [ "$fe" = "claude" ] && [[ "$name" =~ ^\(([^\)]+)\)(.*)$ ]]; then
+    name="[${BASH_REMATCH[1]}]${BASH_REMATCH[2]}"
+  fi
+  printf '%s\n' "$name"
+}
+
+# sn [claude|codex]: start a named screen session running that front-end
+# (default: $SN_FRONTEND, else claude). Codex is launched as $SN_CODEX_CMD
+# (default "codex"), so its sandbox/approval flags stay the caller's choice.
 sn() {
+  local fe="${1:-${SN_FRONTEND:-claude}}"
+  case "$fe" in
+    claude|codex) ;;
+    *) echo "sn: front-end must be claude or codex, not '$fe'" >&2; return 1 ;;
+  esac
+
   local default_name
   default_name="$(basename "$PWD")"
 
   local name
   read -r -e -p "Session name [$default_name]: " -i "$default_name" name
   name="${name:-$default_name}"
+
+  local fixed
+  fixed="$(_sn_notation "$fe" "$name")"
+  if [ "$fixed" != "$name" ]; then
+    echo "sn: $fe session, so naming it '$fixed'"
+    name="$fixed"
+  fi
 
   # Explicit clash handling instead of letting screen's own ambiguous
   # attach-on-clash behavior surprise the user.
@@ -30,11 +60,15 @@ sn() {
 
   # Snapshot the agent's existing conversation ids for this cwd BEFORE launch,
   # so the binder can tell the new one from any that already existed here.
-  local pre_sessions
-  pre_sessions="$(events_snapshot_sessions "$PWD")"
+  local pre_sessions="" launch_cmd="claude"
+  if [ "$fe" = "codex" ]; then
+    launch_cmd="${SN_CODEX_CMD:-codex}"
+  else
+    pre_sessions="$(events_snapshot_sessions "$PWD")"
+  fi
 
   local backend_id
-  backend_id="$(backend_start "$name")"
+  backend_id="$(backend_start "$name" "$launch_cmd")"
   if [ -z "$backend_id" ]; then
     echo "sn: failed to start backend session '$name'" >&2
     return 1
@@ -55,7 +89,8 @@ sn() {
     cwd "$PWD" \
     purpose "$purpose" \
     pid "$pid"
-  events_bind_agent_session "$backend_id" "$PWD" "$pre_sessions"
+  # The binder watches Claude Code's session store; Codex sessions stay unbound.
+  [ "$fe" = "claude" ] && events_bind_agent_session "$backend_id" "$PWD" "$pre_sessions"
 
   eval "$attach_cmd"
 }
@@ -249,7 +284,15 @@ _sls_session_state() {
 # screen captures. A name containing a space can't be listed in it.
 # Top-tier sessions shown by default: captains, plus Coach (Brandon 11-29:
 # Coach is his single screen, outside the captain list).
-_sls_is_top() { [[ "$1" == "[Captain]_"* || "$1" == "[Coach]_"* ]]; }
+_sls_is_top() { [[ "$1" == "[Captain]_"* || "$1" == "[Coach]_"* || "$1" == "(Captain)_"* || "$1" == "(Coach)_"* ]]; }
+
+# _sls_name_fe <name> -> claude | codex | "" from the bracket notation.
+_sls_name_fe() {
+  case "$1" in
+    \[*\]*) echo claude ;;
+    \(*\)*) echo codex ;;
+  esac
+}
 
 sls() {
   local show_all=0
@@ -288,6 +331,17 @@ sls() {
     _sls_cwd_of["$_sls_id"]="$_sls_cwd"
   done < <(printf '%s\n' "${all_ids[@]}" | backend_cwd_bulk)
 
+  # Front-end, state, model, effort, live subagents, context, last active --
+  # one read-only pass by lib/sls_info.py. Without python3 the old
+  # transcript-tail state is used and the other columns show "-".
+  local -A _sls_info=()
+  if command -v python3 >/dev/null 2>&1; then
+    local _i_id _i_rest
+    while IFS=$'\t' read -r _i_id _i_rest; do
+      _sls_info["$_i_id"]="$_i_rest"
+    done < <(python3 -I "$SCOOT_TERM_AGENT_DIR/lib/sls_info.py" "${all_ids[@]}" 2>/dev/null)
+  fi
+
   while :; do
     local -a ids=() names=() attacheds=()
     local i=0 k=0
@@ -302,16 +356,29 @@ sls() {
     done
 
     echo ""
-    printf '%-5s %-34s %-10s %s\n' "" "Name" "Status" "State"
-    local j=0
+    printf '%-5s %-30s %-9s %-8s %-13s %-7s %4s %6s %6s\n' \
+      "" "Name" "Status" "State" "Model" "Effort" "Sub" "Ctx" "Last"
+    local j=0 mismatch=0
     while [ "$j" -lt "$i" ]; do
       local label="Detached"
       [ "${attacheds[$j]}" = "1" ] && label="Attached"
-      local state
-      state=$(_sls_session_state "${_sls_cwd_of[${ids[$j]}]:-}")
-      printf '[%2d] %-34s %-10s %s\n' "$j" "${names[$j]}" "$label" "$state"
+      local fe="-" state="-" model="-" effort="-" sub="-" ctx="-" last="-"
+      local info="${_sls_info[${ids[$j]}]:-}"
+      [ -n "$info" ] && IFS=$'\t' read -r fe state model effort sub ctx last <<< "$info"
+      if [ "$state" = "-" ] && [ "$fe" != "codex" ]; then
+        state=$(_sls_session_state "${_sls_cwd_of[${ids[$j]}]:-}")
+      fi
+      local shown="${names[$j]}" want
+      want="$(_sls_name_fe "$shown")"
+      if [ -n "$want" ] && [ "$fe" != "-" ] && [ "$want" != "$fe" ]; then
+        shown="$shown *"
+        mismatch=1
+      fi
+      printf '[%2d] %-30s %-9s %-8s %-13s %-7s %4s %6s %6s\n' "$j" "$shown" "$label" \
+        "$state" "$model" "$effort" "$sub" "$ctx" "$last"
       j=$((j + 1))
     done
+    [ "$mismatch" = "1" ] && echo "     * brackets don't match the front-end running: [..] = Claude Code, (..) = Codex"
 
     local opt_all=-1 opt_hist="$i"
     if [ "$show_all" = "0" ]; then
