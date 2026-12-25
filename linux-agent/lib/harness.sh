@@ -57,10 +57,17 @@ harness_title_cmd() {
 # applies (see README, "Codex sessions").
 harness_codex_cmd() {
   local name="$1" model="$2" effort="$3"; shift 3
-  local cmd
-  cmd="$(harness_title_cmd "$name")${SN_CODEX_CMD:-codex}"
+  # $SN_CODEX_CMD's first word is the program; the rest are options. They go
+  # AFTER any subcommand: `codex <opts> resume ...` silently ignores the -c
+  # overrides given before `resume` (seen live with 0.154), so resume would
+  # bring back the trust and update prompts.
+  local base="${SN_CODEX_CMD:-codex}" prog rest="" cmd
+  prog="${base%% *}"
+  [ "$prog" != "$base" ] && rest="${base#* }"
+  cmd="$(harness_title_cmd "$name")$prog"
   [ "$#" -gt 0 ] && cmd="$cmd $(printf '%q ' "$@")"
   cmd="${cmd% }"
+  [ -n "$rest" ] && cmd="$cmd $rest"
   cmd="$cmd -m $(printf '%q' "$model")"
   cmd="$cmd -c $(printf '%q' "model_reasoning_effort=\"$effort\"")"
   cmd="$cmd -c $(printf '%q' 'tui.terminal_title=[]')"

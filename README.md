@@ -59,7 +59,9 @@ sn codex -m MODEL -e E   # override either at start
   `-m MODEL -c model_reasoning_effort="E"`. `~/.codex/config.toml` is left alone,
   so a plain `codex` typed by hand still uses whatever that file says.
 - **The context window is not passed.** Codex uses the `model_context_window` from
-  `config.toml` if one is set, otherwise its own figure for the model.
+  `config.toml` if one is set, otherwise its own figure for the model. With
+  `model_context_window = 272000`, a live `gpt-6-sol` session reported 258400
+  (Codex keeps 5% back).
 - **Model metadata.** Codex CLI 0.154 has no built-in metadata for `gpt-6-sol` (or
   `gpt-6.2-sol`). It warns "Model metadata ... not found" and runs on fallback
   metadata. Sessions work, but treat Codex's context and token-limit figures for those
@@ -67,6 +69,21 @@ sn codex -m MODEL -e E   # override either at start
 - **Sandbox and approvals.** `sn` runs `$SN_CODEX_CMD` (default `codex`). Put sandbox
   and approval flags there, for example on a host where Codex's own sandbox can't start.
   `sn` doesn't choose them for you.
+- **Options go after the subcommand.** `$SN_CODEX_CMD`'s first word is the program
+  and the rest are options. `sn` and `scoot-rim restore-plan` put those options after
+  `resume ...`, because Codex 0.154 ignores `-c` overrides given before `resume`.
+- **First run in a folder.** Codex asks whether to trust the folder. Answering Yes
+  writes a `[projects."<folder>"]` entry into `~/.codex/config.toml`. To keep that file
+  unchanged, answer No (Codex quits) or pass the trust for that run instead:
+  `-c projects.<folder>.trust_level=trusted` in `$SN_CODEX_CMD`. This form works only
+  for a folder path with no dots in it. Trusting a folder lets its own Codex config
+  and hooks load, so `sn` doesn't do it for you.
+- **Update prompt.** When a newer Codex exists, it asks first. "Skip" changes only
+  `~/.codex/version.json`. `-c check_for_update_on_startup=false` stops the question.
+- **Queued messages.** `codex queue --thread <uuid> --message TEXT` wakes an idle
+  Codex session. The text arrives as an ordinary user prompt and runs as a full turn
+  under the session's approval and sandbox settings, so never queue text you
+  wouldn't type yourself.
 - **Names.** `sn` rewrites the name's brackets to match the harness. `[Coach]_X`
   becomes `(Coach)_X` for Codex, and back again for Claude Code.
 - **Tab title.** Claude Code sets the title from `--name`. Codex has no `--name`, so
