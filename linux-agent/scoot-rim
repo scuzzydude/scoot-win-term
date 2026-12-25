@@ -12,6 +12,7 @@ set -uo pipefail
 SCOOT_RIM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCOOT_RIM_DIR/lib/backend.sh"
 source "$SCOOT_RIM_DIR/lib/events.sh"
+source "$SCOOT_RIM_DIR/lib/harness.sh"
 
 usage() {
   cat <<'EOF'
@@ -85,15 +86,29 @@ cmd_reconcile() {
 # it belongs in the daemon, where it can be gated and logged as an action rather
 # than run from an interactive shell by accident.
 cmd_restore_plan() {
-  local bid name cwd agent any=0
+  local bid name cwd agent any=0 cm ce
   while IFS=$'\t' read -r bid name cwd agent; do
     [ -z "$bid" ] && continue
     any=1
+    cm="$SN_CODEX_MODEL"; ce="$SN_CODEX_EFFORT"
+    if [ "${agent#codex:}" != "$agent" ]; then
+      # Resume on the model and effort the session was started with.
+      cm="$(events_start_field "$bid" model)"; cm="${cm:-$SN_CODEX_MODEL}"
+      ce="$(events_start_field "$bid" effort)"; ce="${ce:-$SN_CODEX_EFFORT}"
+    fi
     if [ ! -d "$cwd" ]; then
       printf '# SKIP %s — cwd no longer exists: %s\n' "$name" "$cwd"
       continue
     fi
-    if [ "$agent" = "-" ]; then
+    if [ "$agent" = "codex:" ]; then
+      # Codex's --last is limited to sessions recorded for the current folder.
+      printf '# %s — Codex, no session id captured; resume-by-directory is APPROXIMATE\n' "$name"
+      printf '(cd %q && screen -dmS %q && screen -S %q -X stuff %q)\n' \
+        "$cwd" "$name" "$name" "$(screen_stuff_text "$(harness_codex_cmd "$name" "$cm" "$ce" resume --last)")$(printf '\r')"
+    elif [ "${agent#codex:}" != "$agent" ]; then
+      printf '(cd %q && screen -dmS %q && screen -S %q -X stuff %q)\n' \
+        "$cwd" "$name" "$name" "$(screen_stuff_text "$(harness_codex_cmd "$name" "$cm" "$ce" resume "${agent#codex:}")")$(printf '\r')"
+    elif [ "$agent" = "-" ]; then
       printf '# %s — no agent_session_id captured; resume-by-directory is APPROXIMATE\n' "$name"
       printf '(cd %q && screen -dmS %q && screen -S %q -X stuff %q)\n' \
         "$cwd" "$name" "$name" "claude --continue$(printf '\r')"

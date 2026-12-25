@@ -7,7 +7,8 @@ Columns: screen_id, frontend, state, model, effort, subagents, context, last_act
               process tree, not from the session name)
   state       claude: the session's own status (busy/idle/waiting) from
               ~/.claude/sessions/<pid>.json; codex: busy/idle from its rollout log,
-              "new" before its first prompt (model/effort then from its config)
+              "new" before its first prompt (model/effort then from the flags it
+              was started with, e.g. sn's -m/-c, else from its config)
   model       newest model the session used ("claude-" prefix dropped)
   effort      newest reasoning effort, if recorded
   subagents   claude: subagent transcripts written in the last 5 minutes; codex: -
@@ -128,6 +129,35 @@ def codex_defaults():
     return model, effort
 
 
+def codex_launch_args(pids):
+    """(model, effort) from a Codex process's own command line, None where not given.
+
+    sn passes both explicitly (-m MODEL -c model_reasoning_effort="E"), so this is
+    what a session will really use before its rollout exists, which config.toml
+    is not."""
+    for p in pids:
+        a = argv(p)
+        if frontend_of(p) != "codex":
+            continue
+        model = effort = None
+        for i, x in enumerate(a):
+            nxt = a[i + 1] if i + 1 < len(a) else ""
+            if x in ("-m", "--model"):
+                model = nxt
+            elif x.startswith("--model="):
+                model = x.split("=", 1)[1]
+            elif x in ("-c", "--config"):
+                m = re.match(r'^model_reasoning_effort\s*=\s*"?([^"]*)"?$', nxt)
+                if m:
+                    effort = m.group(1)
+                m = re.match(r'^model\s*=\s*"?([^"]*)"?$', nxt)
+                if m:
+                    model = m.group(1)
+        if model or effort:
+            return model, effort
+    return None, None
+
+
 def claude_row(pids):
     meta = None
     for p in pids:
@@ -201,8 +231,10 @@ def codex_rollout(pids):
 def codex_row(pids):
     ro = codex_rollout(pids)
     if not ro:
-        model, effort = codex_defaults()   # nothing sent yet: show what it will use
-        return ["new", model or "-", effort or "-", "-", "-", "-"]
+        # nothing sent yet: show what it will use -- its own flags first
+        model, effort = codex_launch_args(pids)
+        dm, de = codex_defaults()
+        return ["new", model or dm or "-", effort or de or "-", "-", "-", "-"]
     model = effort = state = None
     ctx = None
     for raw in reversed(tail_lines(ro)):

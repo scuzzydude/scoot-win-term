@@ -34,11 +34,50 @@ echo 'source "$HOME/scoot-win-term/linux-agent/shell-integration.bash"' >> ~/.ba
 Requires an existing `claude()` wrapper in `.bashrc` that launches Claude
 Code the way you want (`sn` calls it, doesn't replace it).
 
-`sn codex` starts a Codex session instead (or set `SN_FRONTEND=codex`). It runs
-`$SN_CODEX_CMD`, default `codex`, so put any sandbox or approval flags there. `sn`
-rewrites the name's brackets to match: `[Coach]_X` becomes `(Coach)_X` for Codex, and
-back again for Claude Code. Codex sessions aren't bound in the event log, because the
-binder reads Claude Code's session store.
+### Harness: Claude Code or Codex
+
+The program a session runs (Claude Code or Codex) is its **harness**. The word
+is set once, as `SN_HARNESS_LABEL` in `linux-agent/lib/harness.sh`, so it's easy to
+rename. With no harness given and `SN_FRONTEND` unset, `sn` asks:
+
+```
+Harness: 1. Claude Code, 2. Codex [1]:
+```
+
+Enter picks Claude Code, so a plain `sn` works as before.
+
+```bash
+sn                       # asks; Enter = Claude Code
+sn claude                # Claude Code with its own defaults
+sn claude -m MODEL -e E  # passed as --model / --effort
+sn codex                 # Codex on $SN_CODEX_MODEL at $SN_CODEX_EFFORT
+sn codex -m MODEL -e E   # override either at start
+```
+
+- **Codex defaults** are `SN_CODEX_MODEL` (default `gpt-6-sol`) and `SN_CODEX_EFFORT`
+  (default `xhigh`). They go on Codex's command line as
+  `-m MODEL -c model_reasoning_effort="E"`. `~/.codex/config.toml` is left alone,
+  so a plain `codex` typed by hand still uses whatever that file says.
+- **The context window is not passed.** Codex uses the `model_context_window` from
+  `config.toml` if one is set, otherwise its own figure for the model.
+- **Model metadata.** Codex CLI 0.154 has no built-in metadata for `gpt-6-sol` (or
+  `gpt-6.2-sol`). It warns "Model metadata ... not found" and runs on fallback
+  metadata. Sessions work, but treat Codex's context and token-limit figures for those
+  models as approximate.
+- **Sandbox and approvals.** `sn` runs `$SN_CODEX_CMD` (default `codex`). Put sandbox
+  and approval flags there, for example on a host where Codex's own sandbox can't start.
+  `sn` doesn't choose them for you.
+- **Names.** `sn` rewrites the name's brackets to match the harness. `[Coach]_X`
+  becomes `(Coach)_X` for Codex, and back again for Claude Code.
+- **Tab title.** Claude Code sets the title from `--name`. Codex has no `--name`, so
+  `sn` prints the title escape itself just before Codex starts, and passes
+  `-c tui.terminal_title=[]` so Codex doesn't replace it with its own. Through
+  `screen` this reaches the outer terminal only if `~/.screenrc` passes window titles
+  through (a `termcapinfo ... hs:ts=...` line).
+- **Event log.** Codex writes its rollout file only when the first prompt is sent,
+  so its binder waits up to 30 minutes (Claude Code's: 90 s). Two Codex sessions
+  started in one folder inside that window can't be told apart. The first new
+  rollout goes to whichever binder sees it first.
 
 Two more commands for managing sessions once you've got several running:
 
@@ -55,7 +94,7 @@ Two more commands for managing sessions once you've got several running:
   | Column | Claude Code | Codex |
   |---|---|---|
   | State | its own status: busy / idle / waiting / shell | busy / idle from its rollout; `new` before the first prompt |
-  | Model, Effort | newest model and reasoning effort used | from the rollout; from `~/.codex/config.toml` while `new` |
+  | Model, Effort | newest model and reasoning effort used | from the rollout; while `new`, from its own command line (what `sn` passed), else `~/.codex/config.toml` |
   | Sub | subagents that wrote in the last 5 minutes | `-` |
   | Ctx | prompt size of the newest model call | same |
   | Last | time since its transcript changed (7m, 3h, 2d) | time since its rollout changed |
@@ -65,10 +104,12 @@ Two more commands for managing sessions once you've got several running:
   not the name, and a name whose brackets don't match gets a `*`.
   Without `python3` the columns show `-` and State falls back to the old
   transcript-tail check (idle / waiting). If nothing's live — or you
-  pick the trailing "session history" entry — it falls back to the last
-  10 directories Claude Code actually ran in (from Claude Code's own
-  session store) and starts `claude --continue` in whichever one you
-  pick.
+  pick the trailing "session history" entry — it falls back to the
+  directories Claude Code and Codex actually ran in (from their own
+  session stores, newest first, with a Harness column; `codex exec` runs
+  are left out) and starts `claude --continue`, or for a Codex row
+  `codex resume --last` on `sn`'s Codex model and effort, in whichever one
+  you pick.
 - `st [message]` — from inside a running session, sets a one-line status
   shown by `Start-AgentSession.ps1` on Windows — use it to push a
   progress update without re-attaching from elsewhere.
@@ -128,7 +169,10 @@ Two things worth knowing:
   once a directory has hosted several. `sn` snapshots the existing conversation
   ids before launch and a detached watcher records the *new* one, so
   `restore-plan` can emit `claude --resume <id>`. Where no id was captured it
-  falls back to `--continue` and labels that line APPROXIMATE.
+  falls back to `--continue` and labels that line APPROXIMATE. A Codex session
+  shows its agent id as `codex:<uuid>` (`codex:` while unbound), and restores as
+  `codex resume <uuid>` (or an APPROXIMATE `codex resume --last`) on the model and
+  effort recorded in its `session_start`.
 
 Design rationale lives outside this repo (it's the first step of a planned
 `scoot-rim-agentd` service); this layer deliberately needs no daemon.

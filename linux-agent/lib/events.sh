@@ -26,6 +26,9 @@ SCOOT_RIM_SCHEMA=1
 # Where the agent runtime keeps per-project conversation logs. Overridable
 # so the log layer can be tested without touching the real one.
 SCOOT_RIM_AGENT_PROJECTS="${SCOOT_RIM_AGENT_PROJECTS:-$HOME/.claude/projects}"
+# Codex keeps one rollout file per session under YYYY/MM/DD/, named
+# rollout-<time>-<session uuid>.jsonl, whose first line records its cwd.
+SCOOT_RIM_CODEX_SESSIONS="${SCOOT_RIM_CODEX_SESSIONS:-$HOME/.codex/sessions}"
 
 events_init() {
   mkdir -p "$SCOOT_RIM_HOME"
@@ -115,12 +118,41 @@ events_snapshot_sessions() {
   _rim_session_ids "$1" | tr '\n' ' '
 }
 
-# events_bind_agent_session <backend_id> <cwd> <pre_snapshot> [timeout_s]
+# _rim_codex_session_ids <cwd> -> Codex session uuids recorded for that cwd.
+# Only rollouts touched in the last 3 days: a new session's file is always
+# recent, and this keeps the scan small on a host with months of rollouts.
+_rim_codex_session_ids() {
+  local cwd="$1" f
+  [ -d "$SCOOT_RIM_CODEX_SESSIONS" ] || return 0
+  while IFS= read -r f; do
+    head -c 4096 "$f" 2>/dev/null | grep -qF "\"cwd\":\"$cwd\"" || continue
+    f="${f##*/}"; f="${f%.jsonl}"
+    printf '%s\n' "${f: -36}"
+  done < <(find "$SCOOT_RIM_CODEX_SESSIONS" -name 'rollout-*.jsonl' -mtime -3 2>/dev/null)
+}
+
+# events_snapshot_codex_sessions <cwd> -> space-separated ids, for the binder.
+events_snapshot_codex_sessions() {
+  _rim_codex_session_ids "$1" | tr '\n' ' '
+}
+
+# events_bind_agent_session <backend_id> <cwd> <pre_snapshot> [timeout_s] [harness]
 # Detached watcher: emits agent_bound as soon as an id appears that was not in
 # pre_snapshot. Emits agent_bind_failed on timeout so the gap is visible in the
 # log rather than silently absent.
+#
+# harness codex: Codex writes its rollout only once the first prompt is sent,
+# not at launch, so the default wait is 30 minutes at a 5 s poll, not 90 s.
+# Two Codex sessions started in one folder within the same window can't be told
+# apart this way; the first new rollout goes to whichever binder sees it first.
 events_bind_agent_session() {
-  local backend_id="$1" cwd="$2" pre="$3" timeout="${4:-90}"
+  local backend_id="$1" cwd="$2" pre="$3" harness="${5:-claude}"
+  local timeout step lister
+  if [ "$harness" = "codex" ]; then
+    timeout="${4:-1800}"; step=5; lister=_rim_codex_session_ids
+  else
+    timeout="${4:-90}"; step=2; lister=_rim_session_ids
+  fi
   (
     local waited=0 id
     while [ "$waited" -lt "$timeout" ]; do
@@ -134,9 +166,9 @@ events_bind_agent_session() {
           agent_session_id "$id" \
           cwd "$cwd"
         return 0
-      done < <(_rim_session_ids "$cwd")
-      sleep 2
-      waited=$((waited + 2))
+      done < <("$lister" "$cwd")
+      sleep "$step"
+      waited=$((waited + step))
     done
     event_append agent_bind_failed \
       backend_id "$backend_id" \
@@ -184,7 +216,7 @@ events_is_live() {
 events_has_agent_binding() {
   local want="$1" bid name cwd agent
   while IFS=$'\t' read -r bid name cwd agent; do
-    if [ "$bid" = "$want" ] && [ -n "$agent" ] && [ "$agent" != "-" ]; then
+    if [ "$bid" = "$want" ] && [ -n "$agent" ] && [ "$agent" != "-" ] && [ "$agent" != "codex:" ]; then
       return 0
     fi
   done < <(events_replay)
@@ -299,7 +331,7 @@ events_doctor() {
     if ! backend_is_alive "$bid" 2>/dev/null; then
       printf 'STALE     %s (%s) -- in log but backend gone; run: scoot-rim reconcile\n' "$bid" "$name"
       stale=$((stale + 1))
-    elif [ "$agent" = "-" ] || [ -z "$agent" ]; then
+    elif [ "$agent" = "-" ] || [ -z "$agent" ] || [ "$agent" = "codex:" ]; then
       printf 'UNBOUND   %s (%s) -- no agent_session_id; restore would be approximate.\n' "$bid" "$name"
       printf '                    fix: run "scoot-rim register" inside that session\n'
       unbound=$((unbound + 1))
@@ -321,6 +353,9 @@ events_doctor() {
 
 # events_replay: one line per session that started and has not exited.
 # Output: <backend_id>\t<name>\t<cwd>\t<agent_session_id or "-">
+# A Codex session (session_start harness "codex") prints its agent field as
+# "codex:<uuid>", or "codex:" while unbound, so restore knows which harness to
+# start without a fifth column that older readers would fold into the fourth.
 # This is the recovery set -- what was live, not everything ever started.
 events_replay() {
   events_init
@@ -339,6 +374,8 @@ events_replay() {
         started[bid] = 1
         name[bid] = field($0, "name")
         cwd[bid]  = field($0, "cwd")
+        harness[bid] = field($0, "harness")
+        delete agent[bid]   # a reused backend id must not inherit an old binding
       } else if (ev == "session_exit") {
         delete started[bid]
       } else if (ev == "agent_bound") {
@@ -346,10 +383,30 @@ events_replay() {
       }
     }
     END {
-      for (b in started)
-        printf "%s\t%s\t%s\t%s\n", b, name[b], cwd[b], (agent[b] ? agent[b] : "-")
+      for (b in started) {
+        a = agent[b]
+        if (harness[b] == "codex") a = "codex:" a
+        else if (a == "") a = "-"
+        printf "%s\t%s\t%s\t%s\n", b, name[b], cwd[b], a
+      }
     }
   ' "$SCOOT_RIM_EVENTS" | sort -t"$(printf '\t')" -k2,2
+}
+
+# events_start_field <backend_id> <key> -> that key from the session's last
+# session_start line, empty if absent. restore-plan uses it to resume a Codex
+# session on the model and effort it was started with, not today's default.
+events_start_field() {
+  events_init
+  awk -F'"' -v want="$1" -v key="$2" '
+    function field(line, k,   n, parts, j) {
+      n = split(line, parts, "\"")
+      for (j = 1; j <= n; j++) if (parts[j] == k) return parts[j + 2]
+      return ""
+    }
+    field($0, "event") == "session_start" && field($0, "backend_id") == want { v = field($0, key) }
+    END { print v }
+  ' "$SCOOT_RIM_EVENTS"
 }
 
 # events_reconcile: emit session_exit for anything the fold thinks is live but

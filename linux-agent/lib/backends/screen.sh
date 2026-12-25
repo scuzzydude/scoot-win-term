@@ -10,12 +10,23 @@ screen_start() {
   # Defaults to "claude"; callers resuming a prior conversation pass
   # "claude --continue" instead. --name is appended here so the terminal
   # tab title is the session name rather than Claude Code's auto-generated
-  # conversation summary.
+  # conversation summary. Codex has no --name; its command line (built by
+  # harness_codex_cmd in lib/harness.sh) sets the title itself.
   case "$cmd" in
     claude|claude\ *) cmd="$cmd --name $(printf '%q' "$name")" ;;
   esac
-  command screen -S "$name" -X stuff "$cmd$(printf '\r')"
+  command screen -S "$name" -X stuff "$(screen_stuff_text "$cmd")$(printf '\r')"
   screen_id_for_name "$name"
+}
+
+# screen_stuff_text <text> -> text safe to hand to `screen -X stuff`.
+# screen reads backslash escapes in a stuff argument (\" -> ", \033 -> ESC),
+# so a command built with printf %q or containing printf '\033...' would be
+# typed mangled: Codex got `model_reasoning_effort=high -c` as one argument,
+# and a raw ESC lands in readline as a key. Doubling each backslash makes
+# screen type the command exactly as written. Tested 2026-12-25.
+screen_stuff_text() {
+  printf '%s' "${1//\\/\\\\}"
 }
 
 # Prints the "pid.name" token screen uses to address a session.
@@ -48,11 +59,12 @@ screen_attach_cmd() {
   printf 'screen -r %q\n' "$id"
 }
 
-# screen_cwd <id> -> real working directory of the foreground `claude`
-# process in that window. The pid in "pid.name" is the window's shell, not
-# claude itself (screen -> shell -> claude), so walk down the process tree
-# looking for the `claude` binary rather than assuming a fixed depth. Empty
-# if the process is gone or the tree doesn't look like that.
+# screen_cwd <id> -> real working directory of the foreground agent
+# process (`claude` or `codex`) in that window. The pid in "pid.name" is the
+# window's shell, not the agent itself (screen -> shell -> claude, or
+# screen -> shell -> node -> codex for the npm-installed Codex), so walk down
+# the process tree looking for the agent binary rather than assuming a fixed
+# depth. Empty if the process is gone or the tree doesn't look like that.
 #
 # Forks `ps` per hop, which is fine for a single lookup but far too slow
 # across a whole session listing (~150ms x N hops x N sessions) -- use
@@ -62,7 +74,7 @@ screen_cwd() {
   local pid="${id%%.*}"
   [[ "$pid" =~ ^[0-9]+$ ]] || return 0
   local hops=0
-  while [ "$hops" -lt 4 ] && [ "$(command ps -o comm= -p "$pid" 2>/dev/null)" != "claude" ]; do
+  while [ "$hops" -lt 4 ] && ! _screen_is_agent_comm "$(command ps -o comm= -p "$pid" 2>/dev/null)"; do
     local next
     next=$(command ps --ppid "$pid" -o pid= 2>/dev/null | awk 'NR==1{print $1}')
     [ -z "$next" ] && return 0
@@ -76,8 +88,13 @@ screen_cwd() {
   printf '%s\n' "${cwd% (deleted)}"
 }
 
+# _screen_is_agent_comm <comm> -> 0 for an agent harness process name.
+_screen_is_agent_comm() {
+  case "$1" in claude|codex) return 0 ;; *) return 1 ;; esac
+}
+
 # screen_cwd_bulk: reads "pid.name" ids on stdin, one per line; prints
-# "<id>\t<cwd>" for each, in input order. Same descend-to-claude logic as
+# "<id>\t<cwd>" for each, in input order. Same descend-to-agent logic as
 # screen_cwd, but against a single `ps -eo pid,ppid,comm` snapshot instead
 # of forking ps per hop per session -- the whole point of this variant.
 screen_cwd_bulk() {
@@ -97,7 +114,7 @@ screen_cwd_bulk() {
       continue
     fi
     local hops=0
-    while [ "$hops" -lt 4 ] && [ "${comm_of[$pid]:-}" != "claude" ]; do
+    while [ "$hops" -lt 4 ] && ! _screen_is_agent_comm "${comm_of[$pid]:-}"; do
       local next="${first_child[$pid]:-}"
       [ -z "$next" ] && { pid=""; break; }
       pid="$next"

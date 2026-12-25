@@ -7,6 +7,7 @@ SCOOT_TERM_AGENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCOOT_TERM_AGENT_DIR/lib/backend.sh"
 source "$SCOOT_TERM_AGENT_DIR/lib/manifest.sh"
 source "$SCOOT_TERM_AGENT_DIR/lib/events.sh"
+source "$SCOOT_TERM_AGENT_DIR/lib/harness.sh"
 
 # Front-end notation in session names: [Role]_X runs Claude Code, (Role)_X runs
 # Codex -- e.g. [Coach]_SteveAI vs (Coach)_SteveAI. sn rewrites the brackets to
@@ -22,15 +23,44 @@ _sn_notation() {
   printf '%s\n' "$name"
 }
 
-# sn [claude|codex]: start a named screen session running that front-end
-# (default: $SN_FRONTEND, else claude). Codex is launched as $SN_CODEX_CMD
-# (default "codex"), so its sandbox/approval flags stay the caller's choice.
+# sn [claude|codex] [-m MODEL] [-e EFFORT]: start a named screen session
+# running that harness (see lib/harness.sh for the name). With no harness
+# given and $SN_FRONTEND unset, it asks: "Harness: 1. Claude Code, 2. Codex",
+# Enter = Claude Code.
+#   Codex: model and effort default to $SN_CODEX_MODEL / $SN_CODEX_EFFORT
+#          (gpt-6-sol / xhigh), passed on the command line, never read from
+#          ~/.codex/config.toml. Launched as $SN_CODEX_CMD (default "codex").
+#   Claude Code: -m / -e are passed as --model / --effort only when given;
+#          otherwise Claude Code's own defaults apply, as before.
 sn() {
-  local fe="${1:-${SN_FRONTEND:-claude}}"
+  local fe="" model="" effort=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      claude|codex) fe="$1" ;;
+      -m|--model) model="${2:-}"; shift ;;
+      -e|--effort) effort="${2:-}"; shift ;;
+      -h|--help)
+        echo "usage: sn [claude|codex] [-m MODEL] [-e EFFORT]"
+        return 0 ;;
+      *) echo "sn: ${SN_HARNESS_LABEL,,} must be claude or codex, not '$1'" >&2; return 1 ;;
+    esac
+    shift
+  done
+  if [ -z "$fe" ]; then
+    if [ -n "${SN_FRONTEND:-}" ]; then
+      fe="$SN_FRONTEND"
+    else
+      fe="$(harness_pick)" || return 1
+    fi
+  fi
   case "$fe" in
     claude|codex) ;;
-    *) echo "sn: front-end must be claude or codex, not '$fe'" >&2; return 1 ;;
+    *) echo "sn: ${SN_HARNESS_LABEL,,} must be claude or codex, not '$fe'" >&2; return 1 ;;
   esac
+  if [ "$fe" = "codex" ]; then
+    model="${model:-$SN_CODEX_MODEL}"
+    effort="${effort:-$SN_CODEX_EFFORT}"
+  fi
 
   local default_name
   default_name="$(basename "$PWD")"
@@ -42,7 +72,7 @@ sn() {
   local fixed
   fixed="$(_sn_notation "$fe" "$name")"
   if [ "$fixed" != "$name" ]; then
-    echo "sn: $fe session, so naming it '$fixed'"
+    echo "sn: $(harness_label "$fe") session, so naming it '$fixed'"
     name="$fixed"
   fi
 
@@ -60,11 +90,15 @@ sn() {
 
   # Snapshot the agent's existing conversation ids for this cwd BEFORE launch,
   # so the binder can tell the new one from any that already existed here.
-  local pre_sessions="" launch_cmd="claude"
+  local pre_sessions launch_cmd
   if [ "$fe" = "codex" ]; then
-    launch_cmd="${SN_CODEX_CMD:-codex}"
+    pre_sessions="$(events_snapshot_codex_sessions "$PWD")"
+    launch_cmd="$(harness_codex_cmd "$name" "$model" "$effort")"
   else
     pre_sessions="$(events_snapshot_sessions "$PWD")"
+    launch_cmd="claude"
+    [ -n "$model" ] && launch_cmd="$launch_cmd --model $(printf '%q' "$model")"
+    [ -n "$effort" ] && launch_cmd="$launch_cmd --effort $(printf '%q' "$effort")"
   fi
 
   local backend_id
@@ -88,9 +122,11 @@ sn() {
     backend_id "$backend_id" \
     cwd "$PWD" \
     purpose "$purpose" \
-    pid "$pid"
-  # The binder watches Claude Code's session store; Codex sessions stay unbound.
-  [ "$fe" = "claude" ] && events_bind_agent_session "$backend_id" "$PWD" "$pre_sessions"
+    pid "$pid" \
+    harness "$fe" \
+    model "$model" \
+    effort "$effort"
+  events_bind_agent_session "$backend_id" "$PWD" "$pre_sessions" "" "$fe"
 
   eval "$attach_cmd"
 }
@@ -136,22 +172,48 @@ _sls_recent_claude_dirs() {
   unset _sls_seen_dirs
 }
 
+# _sls_recent_codex_dirs [limit]: same shape as _sls_recent_claude_dirs,
+# from Codex's own session store (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl,
+# whose first line records the cwd). Interactive sessions only: rollouts from
+# `codex exec` can't be resumed in the TUI, so they are skipped.
+_sls_recent_codex_dirs() {
+  local limit="${1:-200}"
+  local count=0
+  local mtime path head cwd
+  while IFS=$'\t' read -r mtime path; do
+    [ "$count" -ge "$limit" ] && break
+    head=$(head -c 4096 "$path" 2>/dev/null)
+    case "$head" in *'"source":"exec"'*) continue ;; esac
+    cwd=$(printf '%s' "$head" | grep -m1 -o '"cwd":"[^"]*"' | cut -d'"' -f4)
+    [ -z "$cwd" ] && continue
+    case " ${_sls_seen_codex_dirs:-} " in *" $cwd "*) continue ;; esac
+    _sls_seen_codex_dirs="${_sls_seen_codex_dirs:-} $cwd"
+    printf '%s\t%s\n' "$mtime" "$cwd"
+    count=$((count + 1))
+  done < <(find "${SCOOT_RIM_CODEX_SESSIONS:-$HOME/.codex/sessions}" -name 'rollout-*.jsonl' -printf '%T@\t%p\n' 2>/dev/null | sort -t $'\t' -k1,1nr)
+  unset _sls_seen_codex_dirs
+}
+
 # _sls_resume_from_history: numbered, paged (25 at a time) list of every
-# Claude Code project directory on record, oldest reachable via 'm' for
-# more; picking one starts a fresh screen session there running
-# `claude --continue`. Deliberately not written to manifest.jsonl -- this
+# Claude Code and Codex project directory on record, newest first, oldest
+# reachable via 'm' for more; picking one starts a fresh screen session there
+# running `claude --continue` or, for a Codex row, `codex resume --last` (Codex's
+# --last only looks at sessions recorded for the current folder) with sn's
+# Codex model and effort. Deliberately not written to manifest.jsonl -- this
 # path exists precisely to work outside that system.
 _sls_resume_from_history() {
-  local -a dirs=() times=()
+  local -a dirs=() times=() fes=()
   local total=0
-  while IFS=$'\t' read -r mtime dir; do
+  while IFS=$'\t' read -r mtime fe dir; do
     dirs[$total]="$dir"
     times[$total]="$mtime"
+    fes[$total]="$fe"
     total=$((total + 1))
-  done < <(_sls_recent_claude_dirs)
+  done < <( { _sls_recent_claude_dirs | sed 's/\t/\tclaude\t/'
+              _sls_recent_codex_dirs | sed 's/\t/\tcodex\t/'; } | sort -t $'\t' -k1,1nr)
 
   if [ "$total" -eq 0 ]; then
-    echo "No Claude Code session history found."
+    echo "No Claude Code or Codex session history found."
     return
   fi
 
@@ -163,17 +225,18 @@ _sls_resume_from_history() {
     [ "$end" -gt "$total" ] && end="$total"
 
     echo ""
-    printf '%-5s %-34s %-17s %s\n' "" "Name" "Last Update" "Path"
+    printf '%-5s %-34s %-12s %-17s %s\n' "" "Name" "$SN_HARNESS_LABEL" "Last Update" "Path"
     local j="$offset" ts
     while [ "$j" -lt "$end" ]; do
       ts="${times[$j]%.*}"
-      printf '[%2d] %-34s %-17s %s\n' "$j" "$(basename "${dirs[$j]}")" \
+      printf '[%2d] %-34s %-12s %-17s %s\n' "$j" "$(basename "${dirs[$j]}")" \
+        "$(harness_label "${fes[$j]}")" \
         "$(date -d "@$ts" '+%Y-%m-%d %H:%M' 2>/dev/null)" "${dirs[$j]}"
       j=$((j + 1))
     done
     echo ""
 
-    local prompt="Resume # with claude --continue"
+    local prompt="Resume #"
     [ "$end" -lt "$total" ] && prompt="$prompt, 'm' for more"
     read -r -p "$prompt (Enter to skip): " choice
 
@@ -196,8 +259,9 @@ _sls_resume_from_history() {
     return 1
   fi
 
+  local fe="${fes[$choice]}"
   local name
-  name="$(basename "$dir")"
+  name="$(_sn_notation "$fe" "$(basename "$dir")")"
 
   # Same clash handling as sn: a live session with this name wins.
   local existing_id
@@ -210,8 +274,11 @@ _sls_resume_from_history() {
 
   cd "$dir" || return 1
 
+  local resume_cmd="claude --continue"
+  [ "$fe" = "codex" ] && resume_cmd="$(harness_codex_cmd "$name" "$SN_CODEX_MODEL" "$SN_CODEX_EFFORT" resume --last)"
+
   local backend_id
-  backend_id="$(backend_start "$name" "claude --continue")"
+  backend_id="$(backend_start "$name" "$resume_cmd")"
   if [ -z "$backend_id" ]; then
     echo "sls: failed to start backend session '$name'" >&2
     return 1
